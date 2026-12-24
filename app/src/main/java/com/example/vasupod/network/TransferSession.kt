@@ -26,6 +26,7 @@ internal data class SessionUi(
     val comparison: String? = null,
     val offer: String? = null,
     val paired: Boolean = false,
+    val additionalDevices: List<NearbyPeer> = emptyList(),
     val progress: FileProgress? = null,
     val device: NearbyPeer? = null,
     val remembered: List<NearbyPeer> = emptyList(),
@@ -57,6 +58,9 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
     private var ready = false
     private var retries = 0
     private var generation = 0
+    private data class ConnectedSender(val peer: NearbyPeer, val link: WebRtcPeerLink, val transfer: FileTransfer)
+
+    private val additional = mutableMapOf<String, ConnectedSender>()
     private val early = ArrayDeque<JSONObject>()
     private var transfer = newTransfer()
 
@@ -109,7 +113,28 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         val added = if (files.take(sources.size) == sources) files.drop(sources.size) else files
         sources = files
         transfer.queue(added)
+        additional.values.forEach { it.transfer.queue(added) }
         if (!ready && ui.code.isEmpty() && ui.request == null && expected == null) issueCode()
+    }
+
+    fun addReceiver() = post {
+        val id = sessionId ?: return@post
+        val connection = link ?: return@post
+        val peer = verified ?: return@post
+        if (direction != true || !ready || additional.size >= 3) return@post
+        additional[id] = ConnectedSender(peer, connection, transfer)
+        sessionId = null
+        link = null
+        verification = null
+        ready = false
+        verified = null
+        transfer = newTransfer()
+        update {
+            copy(paired = false, device = null, route = null, progress = null,
+                additionalDevices = additional.values.map { it.peer },
+                status = "Pair another receiver")
+        }
+        issueCode()
     }
 
     fun regenerate() = post { if (direction == true && sessionId == null && ui.request == null && expected == null) issueCode() }
@@ -202,8 +227,10 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
 
     fun sendNote(value: String) = post {
         val note = value.trim()
-        if (!ready || note.isEmpty() || note.length > 4000) return@post
-        if (link?.sendText(JSONObject().put("t", "text").put("text", note).toString()) == true) {
+        if (note.isEmpty() || note.length > 4000) return@post
+        val message = JSONObject().put("t", "text").put("text", note).toString()
+        val recipients = additional.values.map { it.link } + listOfNotNull(link.takeIf { ready })
+        if (recipients.map { it.sendText(message) }.any { it }) {
             appendNote(note, sent = true)
         } else {
             update { copy(status = "Could not send the note") }
@@ -219,6 +246,7 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         work.removeCallbacksAndMessages(null)
         work.post {
             drop()
+            closeAdditional()
             transfer.close()
             if (::socket.isInitialized) socket.disconnect()
             worker.quitSafely()
@@ -230,7 +258,8 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         val id = event.optString("id").takeIf { it.isNotEmpty() } ?: return
         val via = event.optString("via")
         val request = PairingRequest(id, peer)
-        if (direction == null || sessionId != null || ui.request != null) {
+        if (direction == null || sessionId != null || ui.request != null ||
+            additional.values.any { it.peer.id == peer.id }) {
             answer(request, false)
         } else if (via == "known" && peer.id == verified?.id) {
             val duplicateDial = expected?.id == peer.id && !expectingIncoming
@@ -265,7 +294,7 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
     }
 
     private fun call(peer: NearbyPeer, via: String) {
-        if (sessionId != null || expectingIncoming) return
+        if (sessionId != null || expectingIncoming || additional.values.any { it.peer.id == peer.id }) return
         expected = peer
         expectedSecret = null
         update { copy(status = "Waiting for " + peer.name) }
@@ -317,7 +346,20 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
                 if (sessionId == id) socket.emit("signal", JSONObject().put("session", id).put("data", payload))
             } },
             onData = { bytes, binary -> post {
-                if (sessionId != id) return@post
+                if (sessionId != id) {
+                    val sender = additional[id] ?: return@post
+                    if (binary || bytes.size > 65_536) return@post
+                    val message = JSONObject(bytes.toString(Charsets.UTF_8))
+                    when (message.optString("t")) {
+                        "bye" -> removeAdditional(id)
+                        "text" -> {
+                            val note = message.opt("text") as? String
+                            if (!note.isNullOrBlank() && note.length <= 4000) appendNote(note, sent = false)
+                        }
+                        else -> sender.transfer.control(message, sending = true)
+                    }
+                    return@post
+                }
                 if (binary) {
                     check(ready)
                     transfer.chunk(bytes)
@@ -343,6 +385,7 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
             } },
             onClosed = { error -> post {
                 if (sessionId == id) disconnected(error ?: "Connection lost")
+                else removeAdditional(id)
             } }
         )
         link = connection
@@ -436,8 +479,23 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         update { copy(comparison = null, request = null, paired = false, device = null, route = null) }
     }
 
+    private fun removeAdditional(id: String) {
+        val sender = additional.remove(id) ?: return
+        sender.transfer.close()
+        sender.link.close()
+        update { copy(additionalDevices = additional.values.map { it.peer }) }
+    }
+
+    private fun closeAdditional() {
+        additional.keys.toList().forEach { id ->
+            additional[id]?.link?.sendText(JSONObject().put("t", "bye").toString())
+            removeAdditional(id)
+        }
+    }
+
     private fun reset() {
         generation++
+        closeAdditional()
         if (ready) link?.sendText(JSONObject().put("t", "bye").toString())
         drop()
         transfer.close()
@@ -448,14 +506,18 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         update { copy(offer = null, code = "", ttl = 0, qr = "", notes = emptyList(), progress = null) }
     }
 
-    private fun newTransfer() = FileTransfer(app,
-        onStatus = { message -> post { update { copy(status = message) } } },
-        onOffer = { name -> post { update { copy(offer = name) } } },
-        onProgress = { progress -> post { update { copy(progress = progress) } } },
+    private fun newTransfer(): FileTransfer {
+        lateinit var owner: FileTransfer
+        owner = FileTransfer(app,
+        onStatus = { message -> post { if (transfer === owner) update { copy(status = message) } } },
+        onOffer = { name -> post { if (transfer === owner) update { copy(offer = name) } } },
+        onProgress = { progress -> post { if (transfer === owner) update { copy(progress = progress) } } },
         onSaved = { name, uri -> post {
             update { copy(saved = (saved.filterNot { it.uri == uri } + SavedTransfer(name, uri)).takeLast(20)) }
         } }
-    )
+        )
+        return owner
+    }
 
     private fun readPeer(data: JSONObject): NearbyPeer? =
         data.optString("id").takeIf { it.isNotEmpty() }?.let {

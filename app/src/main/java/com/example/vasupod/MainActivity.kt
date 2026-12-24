@@ -21,7 +21,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
@@ -43,6 +42,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -190,26 +190,25 @@ private fun VayuDropApp(transfer: TransferViewModel) {
 
 @Composable
 private fun Header(state: SignalingState, onBack: (() -> Unit)? = null) {
+    val (label, tint) = when (state) {
+        SignalingState.CONNECTED -> "Online" to OnlineGreen
+        SignalingState.CONNECTING -> "Connecting" to AccentAmber
+        SignalingState.DISCONNECTED, SignalingState.FAILED -> "Offline" to TextSecondary
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) {
-            TextButton(onClick = onBack) { Text("‹ Back", color = TextSecondary) }
-            Spacer(Modifier.width(4.dp))
+            TextButton(onClick = onBack) { Text("‹ Back") }
         }
-        Text("Vaayu", color = TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-        Text(" Drop", color = PrimaryMint, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.weight(1f))
-        Surface(
-            shape = CircleShape,
-            color = if (state == SignalingState.CONNECTED) OnlineGreen.copy(alpha = .14f) else AmberBackground
-        ) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(
-                    if (state == SignalingState.CONNECTED) OnlineGreen else AccentAmber
-                ))
-                Spacer(Modifier.width(6.dp))
-                Text(if (state == SignalingState.CONNECTED) "Online" else "Offline",
-                    color = if (state == SignalingState.CONNECTED) OnlineGreen else AccentAmber,
-                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text("VasuPod", Modifier.weight(1f), color = TextPrimary,
+            style = MaterialTheme.typography.titleMedium)
+        Surface(shape = CircleShape, color = tint.copy(alpha = 0.12f)) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(6.dp).background(tint, CircleShape))
+                Text(label, color = tint, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -223,103 +222,78 @@ private fun HomeScreen(
     onReceive: () -> Unit
 ) {
     LazyColumn(
-        modifier = modifier.fillMaxSize().background(Background),
-        contentPadding = PaddingValues(24.dp, 18.dp, 24.dp, 32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(24.dp, 20.dp, 24.dp, 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item { Header(state) }
         item {
-            Spacer(Modifier.height(28.dp))
-            Text("PRIVATE FILE SHARING", color = PrimaryMint,
-                fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp)
-            Spacer(Modifier.height(12.dp))
-            Text("Send any size,", color = TextPrimary, fontSize = 37.sp,
-                fontWeight = FontWeight.ExtraBold, lineHeight = 42.sp)
-            Text("to any device.", color = SecondaryMint, fontSize = 37.sp,
-                fontWeight = FontWeight.ExtraBold, lineHeight = 42.sp)
-            Spacer(Modifier.height(14.dp))
-            Text("Direct transfers between your devices, on any network. No accounts, no limits, and no files stored in the cloud.",
-                color = TextSecondary, fontSize = 18.sp, lineHeight = 26.sp)
-        }
-        item { TransferActionCard("↑", "Send files", "This device has the files", PrimaryMint, DarkText, onSend) }
-        item { TransferActionCard("↓", "Receive files", "Files will come here", ReceiveBackground, TextPrimary, onReceive) }
-        item { Instructions() }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Built for private transfers", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                FeatureCard("End-to-end encrypted", "Your files move directly between paired devices.")
-                FeatureCard("Resumes automatically", "Large transfers continue from the last confirmed block.")
-                FeatureCard("Works across networks", "WebRTC and TURN keep connections reliable.")
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(Brush.linearGradient(listOf(BackgroundGlow, CardBackground)), RoundedCornerShape(28.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Share files\nand notes", color = TextPrimary, style = MaterialTheme.typography.displaySmall)
+                Text("Pair two devices with a QR code, a six-digit code, or Nearby.",
+                    color = TextSecondary, style = MaterialTheme.typography.bodyLarge)
             }
         }
-        item {
-            Text("VaayuDrop • Built for fast, private sharing", Modifier.fillMaxWidth().padding(top = 12.dp),
-                color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
-        }
+        item { TransferActionCard("↑", "Send files", "Choose files from this device", true, onSend) }
+        item { TransferActionCard("↓", "Receive files", "Scan or enter a pairing code", false, onReceive) }
+        item { PrintShopLink() }
     }
+}
+
+@Composable
+private fun PrintShopLink() {
+    val context = LocalContext.current
+    var error by remember { mutableStateOf(false) }
+    TextButton(onClick = {
+        val intent = android.content.Intent(
+            android.content.Intent.ACTION_VIEW,
+            Uri.parse("https://www.vaayudrop.online/desk")
+        )
+        try {
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            error = true
+        }
+    }) { Text("Open print-shop counter in browser") }
+    if (error) Text("No browser available", color = AccentAmber)
 }
 
 @Composable
 private fun TransferActionCard(
-    icon: String, title: String, subtitle: String,
-    background: Color, content: Color, onClick: () -> Unit
+    icon: String, title: String, subtitle: String, primary: Boolean, onClick: () -> Unit
 ) {
+    val foreground = if (primary) DarkText else TextPrimary
     Card(
-        Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = background),
-        border = if (background == ReceiveBackground) BorderStroke(1.dp, CardBorder) else null
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = if (primary) PrimaryMint else CardBackground),
+        border = if (primary) null else BorderStroke(1.dp, CardBorder)
     ) {
-        Column(
-            Modifier
-                .background(
-                    if (background == PrimaryMint) Brush.linearGradient(listOf(PrimaryMint, SecondaryMint)) else Brush.linearGradient(listOf(background, background)),
-                    RoundedCornerShape(20.dp)
-                )
-                .padding(22.dp)
+        Row(
+            Modifier.fillMaxWidth().padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(icon, color = content, fontSize = 34.sp, fontWeight = FontWeight.Bold)
-                Text("→", color = content, fontSize = 28.sp)
+            Box(
+                Modifier.size(44.dp).background(foreground.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) { Text(icon, color = foreground, fontSize = 23.sp) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, color = foreground, style = MaterialTheme.typography.titleMedium)
+                Text(subtitle, color = if (primary) foreground else TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium)
             }
-            Spacer(Modifier.height(22.dp))
-            Text(title, color = content, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(5.dp))
-            Text(subtitle, color = content.copy(alpha = 0.75f), fontSize = 15.sp)
+            Text("›", color = foreground, fontSize = 24.sp)
         }
     }
 }
 
-@Composable
-private fun Instructions() {
-    val steps = listOf("Choose send or receive", "Pair with a QR code or six-digit code",
-        "Transfer directly, with resume support")
-    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        steps.forEachIndexed { index, step ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(27.dp).clip(CircleShape).background(BackgroundGlow),
-                    contentAlignment = Alignment.Center) {
-                    Text("${index + 1}", color = PrimaryMint, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(step, color = TextSecondary, fontSize = 14.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FeatureCard(title: String, detail: String) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
-        border = BorderStroke(1.dp, CardBorder)) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text(detail, color = TextSecondary, fontSize = 14.sp)
-        }
-    }
-}
 
 @Composable
 private fun SendScreen(
@@ -365,7 +339,7 @@ private fun SendScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Header(ui.signaling, onBack) }
         item {
-            Text("Send files", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("Send files", color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
             Text("Pair with a device to share files or notes.", color = TextSecondary, fontSize = 15.sp)
         }
         item {
@@ -387,6 +361,15 @@ private fun SendScreen(
                     if (files.isNotEmpty()) onFiles(files)
                 }) { Text("Paste files") }
                 inputError?.let { Text(it, color = AccentAmber) }
+            }
+        }
+        if (ui.paired || ui.additionalDevices.isNotEmpty()) {
+            item {
+                val receivers = ui.additionalDevices + listOfNotNull(ui.device)
+                TransferCard("Receivers for new files and notes", receivers.joinToString { it.name })
+                if (ui.paired && ui.additionalDevices.size < 3) {
+                    TextButton(onClick = session::addReceiver) { Text("Add another receiver") }
+                }
             }
         }
         if (!ui.paired) {
@@ -461,7 +444,7 @@ private fun ReceiveScreen(modifier: Modifier, ui: SessionUi, session: TransferSe
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Header(ui.signaling, onBack) }
         item {
-            Text("Receive files", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("Receive files", color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
             Text("Enter the sender's code or scan their QR code.", color = TextSecondary, fontSize = 15.sp)
         }
         item {
@@ -552,20 +535,32 @@ private fun TransferControls(ui: SessionUi, session: TransferSession) {
 private fun NotesPanel(ui: SessionUi, session: TransferSession) {
     var draft by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
-    if (!ui.paired && ui.notes.isEmpty()) return
+    val canSend = ui.paired || ui.additionalDevices.isNotEmpty()
+    if (!canSend && ui.notes.isEmpty()) return
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Notes", color = TextPrimary, fontWeight = FontWeight.Bold)
         ui.notes.forEach { note ->
-            FeatureCard(if (note.sent) "You" else "Other device", note.text)
-            if (!note.sent) {
-                TextButton(onClick = {
-                    context.getSystemService(android.content.ClipboardManager::class.java)
-                        ?.setPrimaryClip(android.content.ClipData.newPlainText("VasuPod note", note.text))
-                }) { Text("Copy note") }
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.88f)
+                    .align(if (note.sent) Alignment.End else Alignment.Start),
+                color = if (note.sent) BackgroundGlow else CardBackground,
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(if (note.sent) "You" else "Other device",
+                        color = SecondaryMint, style = MaterialTheme.typography.labelMedium)
+                    Text(note.text, color = TextPrimary, style = MaterialTheme.typography.bodyLarge)
+                    if (!note.sent) {
+                        TextButton(onClick = {
+                            context.getSystemService(android.content.ClipboardManager::class.java)
+                                ?.setPrimaryClip(android.content.ClipData.newPlainText("VasuPod note", note.text))
+                        }) { Text("Copy note") }
+                    }
+                }
             }
         }
-        if (ui.paired) {
+        if (canSend) {
             OutlinedTextField(
                 value = draft,
                 onValueChange = { if (it.length <= 4000) draft = it },
