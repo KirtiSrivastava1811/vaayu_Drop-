@@ -120,7 +120,7 @@ internal class TransferViewModel(application: Application) : AndroidViewModel(ap
     }
 }
 
-private enum class Screen { HOME, SEND, RECEIVE }
+private enum class Screen { HOME, SEND, RECEIVE, COUNTER }
 
 @Composable
 private fun VayuDropApp(transfer: TransferViewModel) {
@@ -141,8 +141,8 @@ private fun VayuDropApp(transfer: TransferViewModel) {
         session.enter(when (screen) {
             Screen.HOME -> null
             Screen.SEND -> true
-            Screen.RECEIVE -> false
-        })
+            Screen.RECEIVE, Screen.COUNTER -> false
+        }, printCounter = screen == Screen.COUNTER)
         if (screen == Screen.SEND) session.selectFiles(files)
     }
     BackHandler(screen != Screen.HOME, onBack = goHome)
@@ -154,9 +154,11 @@ private fun VayuDropApp(transfer: TransferViewModel) {
         val modifier = Modifier.padding(padding)
         when (screen) {
             Screen.HOME -> HomeScreen(modifier, ui.signaling,
-                { screenName = Screen.SEND.name }, { screenName = Screen.RECEIVE.name })
+                { screenName = Screen.SEND.name }, { screenName = Screen.RECEIVE.name },
+                { screenName = Screen.COUNTER.name })
             Screen.SEND -> SendScreen(modifier, ui, files.size, { files = ArrayList(files + it) }, session, goHome)
             Screen.RECEIVE -> ReceiveScreen(modifier, ui, session, goHome)
+            Screen.COUNTER -> PrintCounterScreen(modifier, ui, session, goHome)
         }
     }
 
@@ -181,9 +183,21 @@ private fun VayuDropApp(transfer: TransferViewModel) {
         AlertDialog(
             onDismissRequest = { },
             title = { Text("Receive file?") },
-            text = { Text(name) },
+            text = {
+                Column {
+                    Text(name)
+                    ui.previewText?.let { Text(it, maxLines = 10) }
+                    if (ui.previewText == null && name.endsWith(".txt", ignoreCase = true)) {
+                        TextButton(onClick = session::previewText) { Text("Accept and preview text") }
+                    }
+                }
+            },
             confirmButton = { TextButton(onClick = { saveFile.launch(name) }) { Text("Choose where to save") } },
-            dismissButton = { TextButton(onClick = session::declineFile) { Text("Decline") } }
+            dismissButton = {
+                TextButton(onClick = session::declineFile) {
+                    Text(if (ui.previewText == null) "Decline" else "Discard")
+                }
+            }
         )
     }
 }
@@ -219,7 +233,8 @@ private fun HomeScreen(
     modifier: Modifier,
     state: SignalingState,
     onSend: () -> Unit,
-    onReceive: () -> Unit
+    onReceive: () -> Unit,
+    onCounter: () -> Unit
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -241,26 +256,63 @@ private fun HomeScreen(
         }
         item { TransferActionCard("↑", "Send files", "Choose files from this device", true, onSend) }
         item { TransferActionCard("↓", "Receive files", "Scan or enter a pairing code", false, onReceive) }
-        item { PrintShopLink() }
+        item { TransferActionCard("▤", "Print-shop counter", "Receive customer print jobs", false, onCounter) }
     }
 }
 
 @Composable
-private fun PrintShopLink() {
+private fun PrintCounterScreen(modifier: Modifier, ui: SessionUi, session: TransferSession, onBack: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var slug by rememberSaveable { mutableStateOf("") }
+    var recovery by remember { mutableStateOf("") }
+    var showRecovery by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    var error by remember { mutableStateOf(false) }
-    TextButton(onClick = {
-        val intent = android.content.Intent(
-            android.content.Intent.ACTION_VIEW,
-            Uri.parse("https://www.vaayudrop.online/desk")
-        )
-        try {
-            context.startActivity(intent)
-        } catch (_: android.content.ActivityNotFoundException) {
-            error = true
+    LazyColumn(
+        modifier.fillMaxSize(),
+        contentPadding = PaddingValues(24.dp, 20.dp, 24.dp, 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item { Header(ui.signaling, onBack) }
+        item { Text("Print-shop counter", style = MaterialTheme.typography.headlineMedium) }
+        val shop = ui.shop
+        if (shop == null) {
+            item {
+                OutlinedTextField(name, { name = it.take(60) }, label = { Text("Shop name") })
+            }
+            item {
+                OutlinedTextField(slug, { slug = it.take(40) }, label = { Text("Page name") })
+            }
+            item {
+                OutlinedTextField(recovery, { recovery = it.take(12) },
+                    label = { Text("Recovery code for an existing counter") })
+            }
+            item {
+                Button(onClick = { session.claimShop(name, slug, recovery) },
+                    enabled = ui.signaling == SignalingState.CONNECTED) {
+                    Text(if (recovery.isBlank()) "Create counter" else "Move counter here")
+                }
+            }
+        } else {
+            item { Text(shop.name, style = MaterialTheme.typography.titleMedium) }
+            item { PairingQr(shop.link) }
+            item {
+                TextButton(onClick = {
+                    context.getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("Customer link", shop.link))
+                }) { Text("Copy customer link") }
+            }
+            item {
+                TextButton(onClick = { showRecovery = !showRecovery }) {
+                    Text(if (showRecovery) "Hide recovery code" else "Show recovery code")
+                }
+                if (showRecovery) Text(shop.recovery)
+            }
         }
-    }) { Text("Open print-shop counter in browser") }
-    if (error) Text("No browser available", color = AccentAmber)
+        ui.shopToken?.let { token -> item { Text("Customer token $token") } }
+        if (ui.paired) item { TextButton(onClick = session::finishPrintJob) { Text("End customer session") } }
+        item { TransferControls(ui, session) }
+        item { NotesPanel(ui, session) }
+    }
 }
 
 @Composable
@@ -476,19 +528,12 @@ private fun TransferControls(ui: SessionUi, session: TransferSession) {
         TransferCard("Transfer status", ui.status)
         openError?.let { Text(it, color = AccentAmber) }
         ui.route?.let { Text(it, color = TextSecondary) }
-        ui.progress?.let { progress ->
-            Text(progress.name, color = TextPrimary, fontWeight = FontWeight.Bold)
-            val transferred = android.text.format.Formatter.formatShortFileSize(context, progress.bytes)
-            val total = android.text.format.Formatter.formatShortFileSize(context, progress.total)
-            Text("$transferred of $total", color = TextSecondary)
-            if (progress.bytesPerSecond > 0 && progress.bytes < progress.total && ui.paired) {
-                val rate = android.text.format.Formatter.formatShortFileSize(context, progress.bytesPerSecond)
-                val remaining = (progress.total - progress.bytes + progress.bytesPerSecond - 1) /
-                    progress.bytesPerSecond
-                Text("$rate/s · about ${remaining}s left", color = TextSecondary)
-            }
-            if (progress.canCancel) {
-                OutlinedButton(onClick = session::cancelCurrentFile) { Text("Cancel current file") }
+        ui.progress?.let { FileProgressDetails(it, ui.paired, session::cancelCurrentFile) }
+        ui.additionalDevices.forEach { peer ->
+            val receiver = ui.receiverTransfers[peer.id] ?: return@forEach
+            TransferCard(peer.name, receiver.status)
+            receiver.progress?.let {
+                FileProgressDetails(it, showRate = true) { session.cancelReceiverFile(peer.id) }
             }
         }
         if (ui.saved.isNotEmpty()) {
@@ -528,6 +573,27 @@ private fun TransferControls(ui: SessionUi, session: TransferSession) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FileProgressDetails(
+    progress: com.example.vasupod.network.FileProgress,
+    showRate: Boolean,
+    onCancel: () -> Unit
+) {
+    val context = LocalContext.current
+    Text(progress.name, color = TextPrimary, fontWeight = FontWeight.Bold)
+    val transferred = android.text.format.Formatter.formatShortFileSize(context, progress.bytes)
+    val total = android.text.format.Formatter.formatShortFileSize(context, progress.total)
+    Text("$transferred of $total", color = TextSecondary)
+    if (showRate && progress.bytesPerSecond > 0 && progress.bytes < progress.total) {
+        val rate = android.text.format.Formatter.formatShortFileSize(context, progress.bytesPerSecond)
+        val remaining = (progress.total - progress.bytes + progress.bytesPerSecond - 1) / progress.bytesPerSecond
+        Text("$rate/s · about ${remaining}s left", color = TextSecondary)
+    }
+    if (progress.canCancel) {
+        OutlinedButton(onClick = onCancel) { Text("Cancel current file") }
     }
 }
 
