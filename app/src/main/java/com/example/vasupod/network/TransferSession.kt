@@ -26,7 +26,11 @@ internal data class SessionUi(
     val comparison: String? = null,
     val offer: String? = null,
     val paired: Boolean = false,
+    val previewText: String? = null,
+    val shop: PrintShop? = null,
+    val shopToken: Int? = null,
     val additionalDevices: List<NearbyPeer> = emptyList(),
+    val receiverTransfers: Map<String, ReceiverTransfer> = emptyMap(),
     val progress: FileProgress? = null,
     val device: NearbyPeer? = null,
     val remembered: List<NearbyPeer> = emptyList(),
@@ -34,6 +38,10 @@ internal data class SessionUi(
     val saved: List<SavedTransfer> = emptyList(),
     val notes: List<TransferNote> = emptyList()
 )
+
+internal data class PrintShop(val slug: String, val name: String, val recovery: String, val link: String)
+
+internal data class ReceiverTransfer(val status: String, val progress: FileProgress?)
 
 internal class TransferSession(context: Context, private val onUi: (SessionUi) -> Unit) {
     private val app = context.applicationContext
@@ -43,6 +51,9 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
     @Volatile private var closed = false
     private val devicePreferences = app.getSharedPreferences("remembered_devices", Context.MODE_PRIVATE)
     private var ui = SessionUi(remembered = rememberedDevices())
+    private val shopPreferences = app.getSharedPreferences("print_shop", Context.MODE_PRIVATE)
+    private var counter = false
+    private var shopCustomer: String? = null
     private lateinit var socket: SignalingSocket
     private var direction: Boolean? = null
     private var sources: List<Uri> = emptyList()
@@ -78,8 +89,20 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
                     if (direction == true && verified == null) issueCode()
                 }
             })
-            update { copy() }
+            val slug = shopPreferences.getString("slug", null)
+            if (slug != null) {
+                val name = shopPreferences.getString("name", slug) ?: slug
+                val recovery = shopPreferences.getString("recovery", "").orEmpty()
+                update { copy(shop = PrintShop(slug, name, recovery, shopLink(slug))) }
+            } else update { copy() }
             socket.connect()
+            socket.listen("shop-moved") { event -> post {
+                if (event.optString("slug") == ui.shop?.slug) {
+                    shopPreferences.edit().clear().apply()
+                    reset()
+                    update { copy(shop = null, status = "Counter moved to another device") }
+                }
+            } }
             socket.listen("request") { event -> post { onRequest(event) } }
             socket.listen("session") { event -> post { onSession(event) } }
             socket.listen("signal") { event -> post { onSignal(event) } }
@@ -97,16 +120,56 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         }
     }
 
-    fun enter(sending: Boolean?) = post {
-        if (direction != sending) {
+    fun enter(sending: Boolean?, printCounter: Boolean = false) = post {
+        if (direction != sending || counter != printCounter) {
             reset()
             direction = sending
+            counter = printCounter
             sources = emptyList()
             update { copy(status = "Choose how to pair", nearby = false, peers = emptyList(), code = "", ttl = 0) }
             publishVisibility()
             if (sending == true) issueCode()
         }
     }
+
+    fun finishPrintJob() = post {
+        if (counter) reset()
+    }
+
+    fun claimShop(name: String, slug: String, recovery: String) = post {
+        if (!counter) return@post
+        if (name.isBlank() || !slug.matches(Regex("[a-z0-9-]{3,40}"))) {
+            update { copy(status = "Enter a shop name and a lowercase page name") }
+            return@post
+        }
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val random = java.security.SecureRandom()
+        val code = recovery.trim().uppercase().ifEmpty {
+            val raw = (1..10).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
+            raw.take(4) + "-" + raw.substring(4, 8) + "-" + raw.takeLast(2)
+        }
+        val payload = JSONObject().put("slug", slug).put("name", name.trim())
+        if (recovery.isBlank()) {
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("vayudrop-shop-v1|$code".toByteArray()).joinToString("") { "%02x".format(it) }
+            payload.put("recHash", hash)
+        } else payload.put("recovery", code)
+        if (!socket.emit("shop:claim", payload) { response -> post {
+            val claimed = response?.optString("slug").orEmpty()
+            if (claimed != slug) {
+                val error = response?.optString("error").orEmpty()
+                update { copy(status = "Could not register counter" + if (error.isBlank()) "" else " ($error)") }
+            } else {
+                val title = response?.optString("name", name) ?: name
+                shopPreferences.edit().putString("slug", slug).putString("name", title)
+                    .putString("recovery", code).apply()
+                update { copy(shop = PrintShop(slug, title, code, shopLink(slug)), status = "Counter ready") }
+            }
+        } }) update { copy(status = "Signaling is offline") }
+    }
+
+    private fun shopLink(slug: String) =
+        "https://www.vaayudrop.online/d/$slug#k=" + socket.identity.deviceId
 
     fun selectFiles(files: List<Uri>) = post {
         if (direction != true || files == sources) return@post
@@ -132,6 +195,7 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         update {
             copy(paired = false, device = null, route = null, progress = null,
                 additionalDevices = additional.values.map { it.peer },
+                receiverTransfers = receiverTransfers + (peer.id to ReceiverTransfer(status, progress)),
                 status = "Pair another receiver")
         }
         issueCode()
@@ -203,7 +267,12 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
 
     fun destination(uri: Uri?) = post { transfer.chooseDestination(uri) }
     fun declineFile() = post { transfer.decline() }
+    fun previewText() = post { transfer.previewText() }
     fun cancelCurrentFile() = post { transfer.cancelCurrent() }
+
+    fun cancelReceiverFile(peerId: String) = post {
+        additional.values.firstOrNull { it.peer.id == peerId }?.transfer?.cancelCurrent()
+    }
 
     fun rememberDevice() = post {
         val peer = verified?.takeIf { ready } ?: return@post
@@ -258,13 +327,18 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         val id = event.optString("id").takeIf { it.isNotEmpty() } ?: return
         val via = event.optString("via")
         val request = PairingRequest(id, peer)
-        if (direction == null || sessionId != null || ui.request != null ||
+        if ((via == "shop") != counter || (counter && ui.shop == null) ||
+            direction == null || sessionId != null || ui.request != null ||
             additional.values.any { it.peer.id == peer.id }) {
             answer(request, false)
         } else if (via == "known" && peer.id == verified?.id) {
             val duplicateDial = expected?.id == peer.id && !expectingIncoming
             answer(request, !duplicateDial || socket.identity.deviceId > peer.id)
         } else {
+            if (via == "shop") {
+                shopCustomer = peer.id
+                update { copy(shopToken = event.optInt("token").takeIf { it > 0 }) }
+            }
             requestSecret = if (via == "code") offeredSecret else null
             if (via == "code") {
                 offeredSecret = null
@@ -391,7 +465,7 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         link = connection
         verification = PeerVerification(socket.identity, id, peer.id, initiator, secret, connection,
             onCompare = { code ->
-                if (verified?.id == peer.id) verification?.confirm()
+                if (verified?.id == peer.id || (counter && shopCustomer == peer.id)) verification?.confirm()
                 else update { copy(comparison = code, status = "Compare the verification code on both devices") }
             },
             onVerified = {
@@ -483,7 +557,10 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         val sender = additional.remove(id) ?: return
         sender.transfer.close()
         sender.link.close()
-        update { copy(additionalDevices = additional.values.map { it.peer }) }
+        update {
+            copy(additionalDevices = additional.values.map { it.peer },
+                receiverTransfers = receiverTransfers - sender.peer.id)
+        }
     }
 
     private fun closeAdditional() {
@@ -502,21 +579,38 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         transfer = newTransfer()
         verified = null
         offeredSecret = null
+        shopCustomer = null
+        update { copy(shopToken = null) }
         retries = 0
-        update { copy(offer = null, code = "", ttl = 0, qr = "", notes = emptyList(), progress = null) }
+        update { copy(offer = null, previewText = null, code = "", ttl = 0, qr = "", notes = emptyList(), progress = null) }
     }
 
     private fun newTransfer(): FileTransfer {
         lateinit var owner: FileTransfer
         owner = FileTransfer(app,
-        onStatus = { message -> post { if (transfer === owner) update { copy(status = message) } } },
+        onStatus = { message -> post {
+            if (transfer === owner) update { copy(status = message) }
+            else updateReceiver(owner) { copy(status = message) }
+        } },
         onOffer = { name -> post { if (transfer === owner) update { copy(offer = name) } } },
-        onProgress = { progress -> post { if (transfer === owner) update { copy(progress = progress) } } },
+        onProgress = { progress -> post {
+            if (transfer === owner) update { copy(progress = progress) }
+            else updateReceiver(owner) { copy(progress = progress) }
+        } },
+        onPreview = { text -> post {
+            if (transfer === owner) update { copy(previewText = text) }
+        } },
         onSaved = { name, uri -> post {
             update { copy(saved = (saved.filterNot { it.uri == uri } + SavedTransfer(name, uri)).takeLast(20)) }
         } }
         )
         return owner
+    }
+
+    private fun updateReceiver(owner: FileTransfer, change: ReceiverTransfer.() -> ReceiverTransfer) {
+        val id = additional.values.firstOrNull { it.transfer === owner }?.peer?.id ?: return
+        val state = ui.receiverTransfers[id] ?: return
+        update { copy(receiverTransfers = receiverTransfers + (id to state.change())) }
     }
 
     private fun readPeer(data: JSONObject): NearbyPeer? =

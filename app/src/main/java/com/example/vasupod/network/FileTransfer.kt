@@ -31,7 +31,8 @@ internal class FileTransfer(
     private val onStatus: (String) -> Unit,
     private val onOffer: (String?) -> Unit,
     private val onProgress: (FileProgress?) -> Unit,
-    private val onSaved: (String, Uri) -> Unit
+    private val onSaved: (String, Uri) -> Unit,
+    private val onPreview: (String?) -> Unit
 ) {
     private val resolver = context.contentResolver
     private val storage = context.noBackupFilesDir
@@ -58,6 +59,8 @@ internal class FileTransfer(
         var checkpoint: ReceiveCheckpoint? = null
         val staged: File? get() = checkpoint?.data
         var destination: Uri? = null
+        var previewRequested = false
+        var verifiedForPreview = false
         var number: Int? = null
         var block: ByteArray? = null
         var offset = 0
@@ -137,12 +140,34 @@ internal class FileTransfer(
         val item = incoming ?: return
         if (uri == null || item.completed || item.saving) return
         item.destination = uri
+        if (item.verifiedForPreview) {
+            onOffer(null)
+            onPreview(null)
+            save(item)
+            return
+        }
         val checkpoint = requireNotNull(item.checkpoint)
         checkpoint.write(item.size, item.hashes)
         if (!checkpoint.data.exists()) check(checkpoint.data.createNewFile())
         beginProgress(item.name, item.hashes.size, item.size)
         accept(item)
         onOffer(null)
+    }
+
+    fun previewText() {
+        val item = incoming ?: return
+        if (!item.name.endsWith(".txt", ignoreCase = true) || item.size > 256 * 1024) {
+            onPreview("Preview is available for text files up to 256 KB.")
+            return
+        }
+        if (item.destination != null || item.previewRequested) return
+        val checkpoint = requireNotNull(item.checkpoint)
+        checkpoint.write(item.size, item.hashes)
+        if (!checkpoint.data.exists()) check(checkpoint.data.createNewFile())
+        item.previewRequested = true
+        onOffer(null)
+        beginProgress(item.name, item.hashes.size, item.size)
+        accept(item)
     }
 
     fun decline() = stopIncoming("declined")
@@ -167,6 +192,7 @@ internal class FileTransfer(
         item.checkpoint?.remove()
         incoming = null
         onOffer(null)
+        onPreview(null)
         onProgress(null)
         onStatus(if (reason == "declined") "Declined " + item.name else "Cancelled " + item.name)
     }
@@ -203,13 +229,14 @@ internal class FileTransfer(
                 }
                 incoming?.takeIf { it.id == id && !it.completed && !it.saving }?.let {
                     it.checkpoint?.remove()
+                    onPreview(null)
                     incoming = null
                     onOffer(null)
                     onProgress(null)
                     onStatus("Transfer stopped by the other device")
                 }
             }
-            "start" -> incoming?.takeIf { it.id == id && it.destination != null && !it.completed }?.let {
+            "start" -> incoming?.takeIf { it.id == id && (it.destination != null || it.previewRequested) && !it.completed }?.let {
                 val from = message.getInt("from")
                 require(from in 0..it.hashes.size)
                 if (it.hashes.size > from) {
@@ -231,7 +258,13 @@ internal class FileTransfer(
             "end" -> incoming?.takeIf { it.number == message.optInt("num", -1) }?.let {
                 require(it.hashes.size == TransferFrame.blockCount(it.size) &&
                     root(it.hashes) == message.getString("root")) { "File integrity check failed" }
-                save(it)
+                if (it.previewRequested && it.destination == null) {
+                    it.verifiedForPreview = true
+                    it.number = null
+                    onProgress(null)
+                    onPreview(requireNotNull(it.staged).readText().take(4000))
+                    onOffer(it.name)
+                } else save(it)
             }
         }
     }
@@ -248,7 +281,8 @@ internal class FileTransfer(
         if (previous?.id == id && previous.size == size) {
             if (previous.completed) send(JSONObject().put("t", "complete").put("id", id))
             else if (previous.saving) return
-            else if (previous.destination != null) accept(previous)
+            else if (previous.verifiedForPreview) onOffer(previous.name)
+            else if (previous.destination != null || previous.previewRequested) accept(previous)
             else onOffer(previous.name)
             return
         }

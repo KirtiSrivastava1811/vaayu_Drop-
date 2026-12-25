@@ -14,7 +14,11 @@ android {
         minSdk = 24
         targetSdk = 37
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.1.0"
+
+        val signalingEndpoint = providers.gradleProperty("SIGNALING_ENDPOINT").orNull
+            ?: "https://www.vaayudrop.online"
+        buildConfigField("String", "SIGNALING_ENDPOINT", "\"$signalingEndpoint\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -33,6 +37,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -45,6 +50,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.okhttp3)
     implementation("io.socket:socket.io-client:2.1.2")
     implementation("io.github.webrtc-sdk:android:150.7871.10")

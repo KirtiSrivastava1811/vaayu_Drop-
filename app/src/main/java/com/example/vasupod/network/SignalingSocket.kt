@@ -1,6 +1,7 @@
 package com.example.vasupod.network
 
 import android.content.Context
+import com.example.vasupod.BuildConfig
 import io.socket.client.Ack
 import io.socket.client.IO
 import io.socket.client.Socket
@@ -17,7 +18,7 @@ enum class SignalingState {
 
 class SignalingSocket(
     context: Context,
-    private val endpoint: String = "https://www.vaayudrop.online",
+    private val endpoint: String = BuildConfig.SIGNALING_ENDPOINT,
     private val callback: Callback
 ) {
     interface Callback {
