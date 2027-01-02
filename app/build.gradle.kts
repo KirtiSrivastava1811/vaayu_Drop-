@@ -10,8 +10,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.vasupod"
-        minSdk = 24
+        applicationId = "com.vayudrop.app"
+        minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "1.1.0"

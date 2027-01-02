@@ -19,14 +19,14 @@ class ExampleInstrumentedTest {
     @Test
     fun useAppContext() {
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals("com.example.vasupod", appContext.packageName)
+        assertEquals("com.vayudrop.app", appContext.packageName)
     }
 
     @Test
     fun launchesMainActivity() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
-                assertEquals("com.example.vasupod", activity.packageName)
+                assertEquals("com.vayudrop.app", activity.packageName)
             }
         }
     }

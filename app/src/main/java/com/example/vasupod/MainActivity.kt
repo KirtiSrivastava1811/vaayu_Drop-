@@ -18,16 +18,16 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,7 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,11 +71,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -86,21 +88,12 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
 import com.example.vasupod.network.SignalingState
-import com.example.vasupod.ui.theme.Background
-import com.example.vasupod.ui.theme.BackgroundGlow
-import com.example.vasupod.ui.theme.AccentAmber
-import com.example.vasupod.ui.theme.AmberBackground
-import com.example.vasupod.ui.theme.CardBackground
-import com.example.vasupod.ui.theme.CardBorder
-import com.example.vasupod.ui.theme.DarkText
 import com.example.vasupod.ui.theme.OnlineGreen
-import com.example.vasupod.ui.theme.PrimaryMint
-import com.example.vasupod.ui.theme.ReceiveBackground
-import com.example.vasupod.ui.theme.SecondaryMint
-import com.example.vasupod.ui.theme.TextPrimary
-import com.example.vasupod.ui.theme.TextSecondary
 import com.example.vasupod.ui.theme.VasuPodTheme
 
 class MainActivity : ComponentActivity() {
@@ -113,9 +106,10 @@ class MainActivity : ComponentActivity() {
 }
 
 internal class TransferViewModel(application: Application) : AndroidViewModel(application) {
-    var ui by mutableStateOf(SessionUi())
-        private set
-    val session = TransferSession(application) { ui = it }
+    private val state = MutableStateFlow(SessionUi())
+    val session = TransferSession(application) { state.value = it }
+
+    val ui = state.asStateFlow()
 
     override fun onCleared() {
         session.close()
@@ -128,7 +122,7 @@ private enum class Screen { HOME, SEND, RECEIVE, COUNTER }
 private fun VayuDropApp(transfer: TransferViewModel) {
     var screenName by rememberSaveable { mutableStateOf(Screen.HOME.name) }
     var files by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
-    val ui = transfer.ui
+    val ui by transfer.ui.collectAsStateWithLifecycle()
     val session = transfer.session
     val screen = Screen.valueOf(screenName)
     val saveFile = rememberLauncherForActivityResult(
@@ -150,12 +144,12 @@ private fun VayuDropApp(transfer: TransferViewModel) {
     BackHandler(screen != Screen.HOME, onBack = goHome)
 
     Scaffold(
-        containerColor = Background,
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
-        val modifier = Modifier.padding(padding)
+        val modifier = Modifier.padding(padding).then(if (screen == Screen.HOME) Modifier else Modifier.safeDrawingPadding())
         when (screen) {
-            Screen.HOME -> HomeScreen(modifier, ui.signaling,
+            Screen.HOME -> HomeScreen(modifier, ui.signaling, ui.displayName, session::rename,
                 { screenName = Screen.SEND.name }, { screenName = Screen.RECEIVE.name },
                 { screenName = Screen.COUNTER.name })
             Screen.SEND -> SendScreen(modifier, ui, files.size, { files = ArrayList(files + it) }, session, goHome)
@@ -208,15 +202,26 @@ private fun VayuDropApp(transfer: TransferViewModel) {
 private fun Header(state: SignalingState, onBack: (() -> Unit)? = null) {
     val (label, tint) = when (state) {
         SignalingState.CONNECTED -> "Online" to OnlineGreen
-        SignalingState.CONNECTING -> "Connecting" to AccentAmber
-        SignalingState.DISCONNECTED, SignalingState.FAILED -> "Offline" to TextSecondary
+        SignalingState.CONNECTING -> "Connecting" to MaterialTheme.colorScheme.tertiary
+        SignalingState.DISCONNECTED, SignalingState.FAILED -> "Offline" to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) {
             TextButton(onClick = onBack) { Text("‹ Back") }
         }
-        Text("VasuPod", Modifier.weight(1f), color = TextPrimary,
-            style = MaterialTheme.typography.titleMedium)
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Image(
+                painter = painterResource(com.example.vasupod.R.drawable.vasupod_logo),
+                contentDescription = "VayuDrop logo",
+                modifier = Modifier.size(32.dp)
+            )
+            Text("Vaayu Drop", color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium)
+        }
         Surface(shape = CircleShape, color = tint.copy(alpha = 0.12f)) {
             Row(
                 Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -226,41 +231,6 @@ private fun Header(state: SignalingState, onBack: (() -> Unit)? = null) {
                 Box(Modifier.size(6.dp).background(tint, CircleShape))
                 Text(label, color = tint, style = MaterialTheme.typography.labelMedium)
             }
-        }
-    }
-}
-
-@Composable
-private fun HomeScreen(
-    modifier: Modifier,
-    state: SignalingState,
-    onSend: () -> Unit,
-    onReceive: () -> Unit,
-    onCounter: () -> Unit
-) {
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val contentWidth = if (maxWidth >= 600.dp) 720.dp else maxWidth
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().widthIn(max = contentWidth).align(Alignment.Center),
-            contentPadding = PaddingValues(24.dp, 20.dp, 24.dp, 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item { Header(state) }
-            item {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(BackgroundGlow, CardBackground)), RoundedCornerShape(28.dp))
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Share files\\nand notes", color = TextPrimary, style = MaterialTheme.typography.displaySmall)
-                    Text("Pair two devices with a QR code, a six-digit code, or Nearby.",
-                        color = TextSecondary, style = MaterialTheme.typography.bodyLarge)
-                }
-            }
-            item { TransferActionCard("↑", "Send files", "Choose files from this device", true, onSend) }
-            item { TransferActionCard("↓", "Receive files", "Scan or enter a pairing code", false, onReceive) }
-            item { TransferActionCard("▤", "Print-shop counter", "Receive customer print jobs", false, onCounter) }
         }
     }
 }
@@ -321,38 +291,6 @@ private fun PrintCounterScreen(modifier: Modifier, ui: SessionUi, session: Trans
 }
 
 @Composable
-private fun TransferActionCard(
-    icon: String, title: String, subtitle: String, primary: Boolean, onClick: () -> Unit
-) {
-    val foreground = if (primary) DarkText else TextPrimary
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = if (primary) PrimaryMint else CardBackground),
-        border = if (primary) null else BorderStroke(1.dp, CardBorder)
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Box(
-                Modifier.size(44.dp).background(foreground.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center
-            ) { Text(icon, color = foreground, fontSize = 23.sp) }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, color = foreground, style = MaterialTheme.typography.titleMedium)
-                Text(subtitle, color = if (primary) foreground else TextSecondary,
-                    style = MaterialTheme.typography.bodyMedium)
-            }
-            Text("›", color = foreground, fontSize = 24.sp)
-        }
-    }
-}
-
-
-@Composable
 private fun SendScreen(
     modifier: Modifier,
     ui: SessionUi,
@@ -391,13 +329,13 @@ private fun SendScreen(
         }
     }
 
-    LazyColumn(modifier.fillMaxSize().background(Background),
+    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(24.dp, 18.dp, 24.dp, 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Header(ui.signaling, onBack) }
         item {
-            Text("Send files", color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
-            Text("Pair with a device to share files or notes.", color = TextSecondary, fontSize = 15.sp)
+            Text("Send files", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
+            Text("Pair with a device to share files or notes.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
         }
         item {
             Column(
@@ -409,7 +347,7 @@ private fun SendScreen(
                 )
             ) {
                 OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) {
-                    Text(if (fileCount == 0) "Choose files or drop here" else "Add files or drop here", color = PrimaryMint)
+                    Text(if (fileCount == 0) "Choose files or drop here" else "Add files or drop here", color = MaterialTheme.colorScheme.primary)
                 }
                 TextButton(onClick = {
                     val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
@@ -417,7 +355,7 @@ private fun SendScreen(
                     inputError = if (files.isEmpty()) "No files on the clipboard" else null
                     if (files.isNotEmpty()) onFiles(files)
                 }) { Text("Paste files") }
-                inputError?.let { Text(it, color = AccentAmber) }
+                inputError?.let { Text(it, color = MaterialTheme.colorScheme.tertiary) }
             }
         }
         if (ui.paired || ui.additionalDevices.isNotEmpty()) {
@@ -430,7 +368,12 @@ private fun SendScreen(
             }
         }
         if (!ui.paired) {
-            item { PairingPanel(ui.code, ui.qr, expiresInSeconds, session::regenerate) }
+            item {
+                PairingPanel(
+                    ui.code, ui.qr, expiresInSeconds,
+                    ui.signaling == SignalingState.CONNECTED, session::regenerate
+                )
+            }
             item { NearbyDevices(ui, session) }
         }
         item { TransferControls(ui, session) }
@@ -446,26 +389,36 @@ private fun sharedFileUris(clip: android.content.ClipData?): List<Uri> {
 }
 
 @Composable
-private fun PairingPanel(code: String, qr: String, expiresInSeconds: Int, onRegenerate: () -> Unit) {
+private fun PairingPanel(
+    code: String,
+    qr: String,
+    expiresInSeconds: Int,
+    online: Boolean,
+    onRegenerate: () -> Unit
+) {
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
-        border = BorderStroke(1.dp, CardBorder)) {
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Scan to connect", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("On the other device, choose Receive files", color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
-            if (code.isNotEmpty() && expiresInSeconds > 0) PairingQr(qr)
-            Spacer(Modifier.height(14.dp))
-            Text("Pairing code", color = TextSecondary, fontSize = 14.sp)
-            Text(code.ifEmpty { "------" }.chunked(1).joinToString(" "), color = PrimaryMint, fontSize = 34.sp,
-                fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
-            Text(
-                if (expiresInSeconds > 0) "Code expires in ${expiresInSeconds / 60}:${(expiresInSeconds % 60).toString().padStart(2, '0')}"
-                else "Code expired — generate a new one",
-                color = if (expiresInSeconds > 0) TextSecondary else AccentAmber,
-                fontSize = 13.sp, textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = onRegenerate) { Text("Generate new code", color = PrimaryMint) }
+            if (code.isNotEmpty() && expiresInSeconds > 0) {
+                if (qr.isNotEmpty()) PairingQr(qr)
+                Spacer(Modifier.height(14.dp))
+                Text("Scan this with its camera, or enter this code there.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                Text(code.chunked(3).joinToString(" "), fontSize = 38.sp,
+                    fontWeight = FontWeight.ExtraBold, letterSpacing = 4.6.sp)
+                val minutes = expiresInSeconds / 60
+                val seconds = (expiresInSeconds % 60).toString().padStart(2, '0')
+                Text("Works once. Expires in $minutes:$seconds",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+            } else {
+                Button(onClick = onRegenerate, enabled = online, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)) {
+                    Text("Show pairing code", Modifier.padding(vertical = 8.dp))
+                }
+            }
         }
     }
 }
@@ -473,7 +426,7 @@ private fun PairingPanel(code: String, qr: String, expiresInSeconds: Int, onRege
 @Composable
 private fun PairingQr(value: String) {
     val matrix = remember(value) { QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, 256, 256) }
-    Box(Modifier.size(206.dp).background(Color.White, RoundedCornerShape(10.dp)).padding(12.dp)) {
+    Box(Modifier.size(232.dp).background(Color.White, RoundedCornerShape(14.dp)).padding(12.dp)) {
         Canvas(Modifier.fillMaxSize()) {
             val cellWidth = size.width / matrix.width
             val cellHeight = size.height / matrix.height
@@ -481,7 +434,7 @@ private fun PairingQr(value: String) {
                 for (x in 0 until matrix.width) {
                     if (matrix.get(x, y)) {
                         drawRect(
-                            color = Color.Black,
+                            color = Color(0xFF0B2F2C),
                             topLeft = Offset(x * cellWidth, y * cellHeight),
                             size = Size(cellWidth + .5f, cellHeight + .5f)
                         )
@@ -496,26 +449,28 @@ private fun PairingQr(value: String) {
 private fun ReceiveScreen(modifier: Modifier, ui: SessionUi, session: TransferSession, onBack: () -> Unit) {
     var code by rememberSaveable { mutableStateOf("") }
 
-    LazyColumn(modifier.fillMaxSize().background(Background),
+    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(24.dp, 18.dp, 24.dp, 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Header(ui.signaling, onBack) }
         item {
-            Text("Receive files", color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
-            Text("Enter the sender's code or scan their QR code.", color = TextSecondary, fontSize = 15.sp)
+            Text("Receive files", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
+            Text("Enter the code shown on the sending device", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
         }
         item {
             OutlinedTextField(value = code,
                 onValueChange = { code = it.filter { digit -> digit in '0'..'9' }.take(6) },
-                modifier = Modifier.fillMaxWidth(), label = { Text("Six-digit code") },
-                textStyle = TextStyle(color = TextPrimary, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold),
+                modifier = Modifier.fillMaxWidth(), label = { Text("6-digit code") },
+                placeholder = { Text("000000") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold),
                 singleLine = true)
         }
         item {
             Button(onClick = { session.join(code) },
                 enabled = code.length == 6 && ui.signaling == SignalingState.CONNECTED,
                 modifier = Modifier.fillMaxWidth()) {
-                Text("Connect", color = DarkText, fontWeight = FontWeight.Bold)
+                Text("Connect", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
             }
         }
         item { QrScannerCard(onCodeScanned = session::scan) }
@@ -531,8 +486,8 @@ private fun TransferControls(ui: SessionUi, session: TransferSession) {
     var openError by remember { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TransferCard("Transfer status", ui.status)
-        openError?.let { Text(it, color = AccentAmber) }
-        ui.route?.let { Text(it, color = TextSecondary) }
+        openError?.let { Text(it, color = MaterialTheme.colorScheme.tertiary) }
+        ui.route?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         ui.progress?.let { FileProgressDetails(it, ui.paired, session::cancelCurrentFile) }
         ui.additionalDevices.forEach { peer ->
             val receiver = ui.receiverTransfers[peer.id] ?: return@forEach
@@ -542,7 +497,7 @@ private fun TransferControls(ui: SessionUi, session: TransferSession) {
             }
         }
         if (ui.saved.isNotEmpty()) {
-            Text("Saved files", color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text("Saved files", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
             ui.saved.asReversed().forEach { file ->
                 OutlinedButton(onClick = {
                     openError = null
@@ -566,7 +521,7 @@ private fun TransferControls(ui: SessionUi, session: TransferSession) {
             }
         }
         if (!ui.paired && ui.remembered.isNotEmpty()) {
-            Text("Remembered devices", color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text("Remembered devices", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
             ui.remembered.forEach { device ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
@@ -588,14 +543,14 @@ private fun FileProgressDetails(
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
-    Text(progress.name, color = TextPrimary, fontWeight = FontWeight.Bold)
+    Text(progress.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
     val transferred = android.text.format.Formatter.formatShortFileSize(context, progress.bytes)
     val total = android.text.format.Formatter.formatShortFileSize(context, progress.total)
-    Text("$transferred of $total", color = TextSecondary)
+    Text("$transferred of $total", color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (showRate && progress.bytesPerSecond > 0 && progress.bytes < progress.total) {
         val rate = android.text.format.Formatter.formatShortFileSize(context, progress.bytesPerSecond)
         val remaining = (progress.total - progress.bytes + progress.bytesPerSecond - 1) / progress.bytesPerSecond
-        Text("$rate/s · about ${remaining}s left", color = TextSecondary)
+        Text("$rate/s · about ${remaining}s left", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (progress.canCancel) {
         OutlinedButton(onClick = onCancel) { Text("Cancel current file") }
@@ -610,18 +565,18 @@ private fun NotesPanel(ui: SessionUi, session: TransferSession) {
     if (!canSend && ui.notes.isEmpty()) return
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Notes", color = TextPrimary, fontWeight = FontWeight.Bold)
+        Text("Notes", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
         ui.notes.forEach { note ->
             Surface(
                 modifier = Modifier.fillMaxWidth(0.88f)
                     .align(if (note.sent) Alignment.End else Alignment.Start),
-                color = if (note.sent) BackgroundGlow else CardBackground,
+                color = if (note.sent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                 shape = MaterialTheme.shapes.medium
             ) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text(if (note.sent) "You" else "Other device",
-                        color = SecondaryMint, style = MaterialTheme.typography.labelMedium)
-                    Text(note.text, color = TextPrimary, style = MaterialTheme.typography.bodyLarge)
+                        color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
+                    Text(note.text, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
                     if (!note.sent) {
                         TextButton(onClick = {
                             context.getSystemService(android.content.ClipboardManager::class.java)
@@ -644,7 +599,7 @@ private fun NotesPanel(ui: SessionUi, session: TransferSession) {
                     draft = ""
                 },
                 enabled = draft.isNotBlank()
-            ) { Text("Send note", color = PrimaryMint) }
+            ) { Text("Send note", color = MaterialTheme.colorScheme.primary) }
         }
     }
 }
@@ -654,10 +609,10 @@ private fun NearbyDevices(ui: SessionUi, session: TransferSession) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         NearbySwitch(ui.nearby, session::nearby)
         if (ui.nearby) {
-            if (ui.peers.isEmpty()) Text("No nearby devices found", color = TextSecondary)
+            if (ui.peers.isEmpty()) Text("No nearby devices found", color = MaterialTheme.colorScheme.onSurfaceVariant)
             ui.peers.forEach { peer ->
                 OutlinedButton(onClick = { session.callNearby(peer) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(peer.name, color = PrimaryMint)
+                    Text(peer.name, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -684,12 +639,12 @@ private fun QrScannerCard(onCodeScanned: (String) -> Unit) {
     }
 
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = ReceiveBackground),
-        border = BorderStroke(1.dp, CardBorder)) {
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Scan a QR code", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("Scan a QR code", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text("Scan the sender's pairing code with your camera.", color = TextSecondary, fontSize = 14.sp,
+            Text("Scan the sender's pairing code with your camera.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp,
                 textAlign = TextAlign.Center)
             Spacer(Modifier.height(12.dp))
             val hasCameraPermission = ContextCompat.checkSelfPermission(
@@ -713,7 +668,7 @@ private fun QrScannerCard(onCodeScanned: (String) -> Unit) {
                         permissionLauncher.launch(Manifest.permission.CAMERA)
                     }
                 }) {
-                    Text(if (hasCameraPermission) "Open camera" else "Allow camera", color = PrimaryMint)
+                    Text(if (hasCameraPermission) "Open camera" else "Allow camera", color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -736,6 +691,7 @@ private fun QrScannerCard(onCodeScanned: (String) -> Unit) {
     }
 }
 
+@androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
 @Composable
 private fun CameraQrScanner(lifecycleOwner: androidx.lifecycle.LifecycleOwner, onCodeScanned: (String) -> Unit) {
     val context = LocalContext.current
@@ -798,8 +754,8 @@ private fun CameraQrScanner(lifecycleOwner: androidx.lifecycle.LifecycleOwner, o
 private fun NearbySwitch(enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("Visible to nearby devices", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text("Allow local pairing discovery", color = TextSecondary, fontSize = 14.sp)
+            Text("Visible to nearby devices", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Allow local pairing discovery", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
         }
         Switch(checked = enabled, onCheckedChange = onChange)
     }
@@ -808,12 +764,12 @@ private fun NearbySwitch(enabled: Boolean, onChange: (Boolean) -> Unit) {
 @Composable
 private fun TransferCard(title: String, detail: String) {
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBackground),
-        border = BorderStroke(1.dp, CardBorder)) {
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(16.dp)) {
-            Text(title, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
-            Text(detail, color = TextSecondary)
+            Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

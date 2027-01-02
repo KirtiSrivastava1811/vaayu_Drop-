@@ -28,7 +28,22 @@ class SignalingSocket(
     }
 
     val identity = DeviceIdentity.loadOrCreate(context.applicationContext)
+    private val settings = context.getSharedPreferences("device_settings", Context.MODE_PRIVATE)
+    @Volatile
+    var displayName: String = settings.getString("name", null)
+        ?: ("${listOf("Amber", "Coral", "Indigo", "Jade", "Saffron", "Teal").random()} Android")
+            .also { settings.edit().putString("name", it).apply() }
+        private set
+
     private var socket: Socket? = null
+
+    fun rename(value: String) {
+        val name = value.trim().take(40)
+        if (name.isEmpty() || name == displayName) return
+        settings.edit().putString("name", name).apply()
+        displayName = name
+        socket?.disconnect()?.connect()
+    }
 
     fun connect() {
         if (socket?.connected() == true) return
@@ -50,7 +65,7 @@ class SignalingSocket(
             val hello = JSONObject()
                 .put("pub", identity.publicKey)
                 .put("sig", identity.signHello(nonce))
-                .put("name", identity.deviceName)
+                .put("name", displayName)
                 .put("kind", identity.kind)
             client.emit("hello", hello, object : Ack {
                 override fun call(vararg ackArgs: Any?) {

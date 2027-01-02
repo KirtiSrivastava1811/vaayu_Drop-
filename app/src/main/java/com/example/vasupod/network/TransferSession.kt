@@ -16,6 +16,7 @@ internal data class SavedTransfer(val name: String, val uri: Uri)
 
 internal data class SessionUi(
     val signaling: SignalingState = SignalingState.DISCONNECTED,
+    val displayName: String = "",
     val status: String = "Choose how to pair",
     val code: String = "",
     val ttl: Long = 0,
@@ -86,9 +87,9 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
 
                 override fun onAuthenticated() = post {
                     publishVisibility()
-                    if (direction == true && verified == null) issueCode()
                 }
             })
+            update { copy(displayName = socket.displayName) }
             val slug = shopPreferences.getString("slug", null)
             if (slug != null) {
                 val name = shopPreferences.getString("name", slug) ?: slug
@@ -120,6 +121,11 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
         }
     }
 
+    fun rename(value: String) = post {
+        socket.rename(value)
+        update { copy(displayName = socket.displayName) }
+    }
+
     fun enter(sending: Boolean?, printCounter: Boolean = false) = post {
         if (direction != sending || counter != printCounter) {
             reset()
@@ -128,7 +134,7 @@ internal class TransferSession(context: Context, private val onUi: (SessionUi) -
             sources = emptyList()
             update { copy(status = "Choose how to pair", nearby = false, peers = emptyList(), code = "", ttl = 0) }
             publishVisibility()
-            if (sending == true) issueCode()
+            if (sending == true && ui.signaling == SignalingState.CONNECTED) issueCode()
         }
     }
 
